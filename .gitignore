@@ -2,3 +2,6 @@
 result
 node_modules/
 .pre-commit-config.yaml
+# Built by assets/src/build.js; the deploy workflow builds them fresh.
+site/index.html
+site/favicon.svg

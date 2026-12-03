@@ -27,12 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # site/ is committed build output. Fail if it no longer matches its
-      # sources, so a hand edit to site/index.html never ships.
-      - name: Check site/ is built from its sources
+      # Builds site/index.html and site/favicon.svg, which are not committed.
+      # The logo SVGs in assets/ are committed for the README, so fail if
+      # they no longer match their sources.
+      - name: Build site and check committed logos
         run: |
           node assets/src/build.js
-          git diff --exit-code -- site/ assets/
+          git diff --exit-code -- assets/
 
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3

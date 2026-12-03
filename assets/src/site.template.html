@@ -151,6 +151,8 @@
     font-family: var(--mono);
     line-height: 1.6;
     height: calc(7 * 1.6em + 2rem);
+    /* Firefox otherwise anchors the page to a demo line and scrolls with it. */
+    overflow-anchor: none;
   }
   .lines { height: 100%; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: 0.25rem; }
   /* Once older lines run off the top, they fade out instead of being cut in
