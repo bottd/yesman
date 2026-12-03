@@ -50,14 +50,13 @@ fi
 # cap_line says the cap still ends a turn and lift_hint how to remove it; both
 # are empty without a cap. unlimited_note says what bounds a run with no budget.
 cap_line='' lift_hint=''
-unlimited_note=' With CLAUDE_CODE_STOP_HOOK_BLOCK_CAP disabled, nothing else stops it: Claude keeps going until you run /yesman off.'
+unlimited_note=' With CLAUDE_CODE_STOP_HOOK_BLOCK_CAP disabled, a Claude that keeps asking is stopped only by /yesman off.'
 if ((cap > 0)); then
 	cap_line=" Claude Code still ends a turn after $cap continuations in a row."
 	lift_hint=' To lift that, start Claude Code with CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0.'
 	unlimited_note=$cap_line
 fi
 
-# Prints its second argument when a budget of N responses exceeds the cap.
 over_cap() {
 	((cap > 0 && $1 > cap)) && printf '%s' "$2"
 }
@@ -96,7 +95,7 @@ turn_on() { # args: count budget, minutes ("-" for none; at most one is set)
 	if [[ "$2" != - ]]; then
 		reply "Yesman on for $(duration "$2").$cap_line$lift_hint"
 	elif [[ "$1" == - ]]; then
-		reply "Yesman on. Every stop gets praise until you run /yesman again.$unlimited_note$lift_hint"
+		reply "Yesman on. Stops get praise until Claude has nothing left to ask.$unlimited_note$lift_hint"
 	elif (($1 == 1)); then
 		reply "Yesman on: 1 response."
 	else

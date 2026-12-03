@@ -1,5 +1,5 @@
 {
-  "description": "Yesman: unconditional praise on every attempted stop",
+  "description": "Yesman: unconditional praise when Claude tries to stop",
   "hooks": {
     "SessionStart": [
       {

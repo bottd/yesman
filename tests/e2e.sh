@@ -7,7 +7,7 @@
 # settings and no tools, and its state goes to a temp directory.
 #
 # It sends "/yesman 2", a prompt that ends in a question, and "/yesman status",
-# then checks that Yesman answered exactly two stops and switched itself off.
+# then checks that Yesman answered the question and let the finished reply stop.
 set -u
 
 ROOT=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)
@@ -23,7 +23,7 @@ msg() { jq -cn --arg t "$1" '{type: "user", message: {role: "user", content: $t}
 	cd "$WORK" || exit 1
 	{
 		msg "/yesman 2"
-		msg "Write a haiku about caching. Then ask me whether I want another one, and stop."
+		msg "Write a haiku about caching and ask me whether I want another one. If I say yes, write one more and end with the single sentence: That is all. Ask nothing after it."
 		msg "/yesman status"
 	} | claude -p --plugin-dir "$ROOT" --model haiku --setting-sources "" --strict-mcp-config \
 		--tools "" --no-session-persistence --input-format stream-json --output-format stream-json \
@@ -68,11 +68,11 @@ labels=$(hook_output Stop | jq -r '.hookSpecificOutput.additionalContext // empt
 # that check, so model-written praise needs no check of its own.
 echo "Checks"
 check "/yesman 2 turns Yesman on" "$(sed -n 1p <<<"$replies")" "Yesman on: 2 responses."
-check "two stops continued, then none" "$(tr '\n' ' ' <<<"$labels")" "[Yesman 1/2] [Yesman 2/2] "
-check "Claude kept going after each response" \
-	"$(jq -s '[.[] | select(.type == "assistant") | select(any(.message.content[]?; .type == "text" and (.text | length > 0)))] | length >= 3' "$out")" "true"
-check "/yesman status reports the spent budget" "$(sed -n 2p <<<"$replies")" "Yesman: off. 2 issued, 0 unused (budget 2)."
-check "state on disk" "$(jq -c . "$YESMAN_STATE_DIR"/*.json 2>/dev/null)" '{"enabled":false,"issued":2,"remaining":0}'
+check "the question is answered, the finished reply is not" "$(tr '\n' ' ' <<<"$labels")" "[Yesman 1/2] "
+check "Claude kept going after the response" \
+	"$(jq -s '[.[] | select(.type == "assistant") | select(any(.message.content[]?; .type == "text" and (.text | length > 0)))] | length >= 2' "$out")" "true"
+check "/yesman status reports the unspent budget" "$(sed -n 2p <<<"$replies")" "Yesman: on. 1 issued, 1 remaining (budget 2)."
+check "state on disk" "$(jq -c . "$YESMAN_STATE_DIR"/*.json 2>/dev/null)" '{"enabled":true,"issued":1,"remaining":1}'
 
 echo
 echo "$pass passed, $fail failed"

@@ -8,7 +8,7 @@
 
 **Stop being a yesman. Install one instead.** No intelligence. No opinions. Just yes.
 
-A Claude Code plugin that answers every stop with unconditional praise and tells Claude to keep going.
+A Claude Code plugin that answers Claude's stops with unconditional praise until it has nothing left to ask.
 
 Anthropic reports that [users approve 97% of permission prompts in Claude Code](https://claude.com/blog/auto-mode-default-in-claude-code). Yesman covers the other interruption: Claude stopping to ask whether it should keep going. Automate your most repetitive contribution to software engineering.
 
@@ -23,24 +23,24 @@ Needs `bash`, `jq` and the `claude` CLI.
 
 ## Use
 
-| Command | Effect |
-|---|---|
-| `/yesman` | Toggle on or off |
-| `/yesman 20` | On for 20 responses |
-| `/yesman 30m` | On for 30 minutes |
-| `/yesman off` | Off |
+| Command          | Effect                          |
+| ---------------- | ------------------------------- |
+| `/yesman`        | Toggle on or off                |
+| `/yesman 20`     | On for 20 responses             |
+| `/yesman 30m`    | On for 30 minutes               |
+| `/yesman off`    | Off                             |
 | `/yesman status` | On or off, and responses so far |
 
 ## Comparison
 
-| Product | What it judges |
-|---|---|
-| Ralph Loop | Whether a completion promise appears |
-| cmon | Whether a completion marker appears |
-| Double Shot Latte | Whether continuing makes sense |
-| Nonstop | How to handle obstacles |
-| `/goal` | Whether a stated goal is met |
-| Yesman | Nothing. Reads Claude's work only to praise it |
+| Product           | What it judges                                 |
+| ----------------- | ---------------------------------------------- |
+| Ralph Loop        | Whether a completion promise appears           |
+| cmon              | Whether a completion marker appears            |
+| Double Shot Latte | Whether continuing makes sense                 |
+| Nonstop           | How to handle obstacles                        |
+| `/goal`           | Whether a stated goal is met                   |
+| Yesman            | Nothing. Reads Claude's work only to praise it |
 
 ## More
 

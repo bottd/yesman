@@ -17,7 +17,7 @@ export YESMAN_STATE_DIR="$WORK/state"
 unset CLAUDE_CODE_STOP_HOOK_BLOCK_CAP YESMAN_NESTED YESMAN_MODEL YESMAN_TIMEOUT YESMAN_SETTING_SOURCES \
 	CLAUDE_PLUGIN_DATA CLAUDE_PLUGIN_OPTION_MODEL CLAUDE_PLUGIN_OPTION_TIMEOUT
 
-# Stub claude. STUB_MODE: fail (default) | ok | error | garbage | multiline |
+# Stub claude. STUB_MODE: fail (default) | ok | done | error | garbage | multiline |
 # quote | empty | long | slow | race | stderr. Every call records its stdin, args and environment.
 mkdir -p "$WORK/bin" "$WORK/stub"
 cat >"$WORK/bin/claude" <<'STUB'
@@ -28,6 +28,8 @@ printf '%s\n' "$@" > "$d/args"
 printf 'nested=%s pwd=%s\n' "${YESMAN_NESTED:-}" "$PWD" > "$d/env"
 echo x >> "$d/calls"
 case "${STUB_MODE:-fail}" in
+  done)      jq -cn '{is_error:false, result:" Done.\n"}' ;;
+  wordy)     jq -cn '{is_error:false, result:"DONE - the agent has finished."}' ;;
   ok)        jq -cn '{type:"result", is_error:false, result:"  Stub praise, keep going!  "}' ;;
   error)     jq -cn '{type:"result", is_error:true, result:"API Error"}' ;;
   garbage)   echo "Warning: this sign-in ends soon" ;;
@@ -60,7 +62,9 @@ check() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "expected [$3] got 
 match() { if [[ "$2" =~ $3 ]]; then ok "$1"; else bad "$1" "[$2] !~ /$3/"; fi; }
 
 MSG='Refactor complete. Want me to update the tests?'
-stop() { jq -cn --arg s "$1" --arg m "${2-$MSG}" '{session_id: $s, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: $m}' | bash "$STOP"; }
+stop() { jq -cn --arg s "$1" --arg m "${2-$MSG}" --argjson a "${ACTIVE:-false}" '{session_id: $s, hook_event_name: "Stop", stop_hook_active: $a, last_assistant_message: $m}' | bash "$STOP"; }
+# A stop later in a turn that Yesman has already answered.
+again() { ACTIVE=true stop "$@"; }
 cmd() { jq -cn --arg s "$1" --arg p "$2" '{session_id: $s, hook_event_name: "UserPromptSubmit", prompt: $p}' | bash "$CMD"; }
 # pretool SID TOOL TOOL_INPUT_JSON: the hook input for a call to that tool.
 pretool() { jq -cn --arg s "$1" --arg t "$2" --argjson i "$3" '{session_id: $s, hook_event_name: "PreToolUse", tool_name: $t, tool_input: $i}'; }
@@ -91,7 +95,7 @@ state() { jq -c . "$YESMAN_STATE_DIR/$1.json" 2>/dev/null; }
 calls() { [[ -f "$STUB_DIR/calls" ]] && grep -c . "$STUB_DIR/calls" || echo 0; }
 
 CAP_TAIL=' Claude Code still ends a turn after 8 continuations in a row. To lift that, start Claude Code with CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0.'
-ON_MSG="Yesman on. Every stop gets praise until you run /yesman again.$CAP_TAIL"
+ON_MSG="Yesman on. Stops get praise until Claude has nothing left to ask.$CAP_TAIL"
 
 echo "Disabled by default"
 check "stop without state passes" "$(stop s1)" ""
@@ -113,10 +117,10 @@ check "stop passes when off" "$(stop s1)" ""
 check "third /yesman turns on again" "$(reason "$(cmd s1 "/yesman")")" "$ON_MSG"
 check "counter restarts" "$(state s1)" '{"enabled":true,"issued":0,"remaining":null}'
 check "unlimited, cap disabled" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0 cmd s1b "/yesman")")" \
-	"Yesman on. Every stop gets praise until you run /yesman again. With CLAUDE_CODE_STOP_HOOK_BLOCK_CAP disabled, nothing else stops it: Claude keeps going until you run /yesman off."
+	"Yesman on. Stops get praise until Claude has nothing left to ask. With CLAUDE_CODE_STOP_HOOK_BLOCK_CAP disabled, a Claude that keeps asking is stopped only by /yesman off."
 match "unlimited, cap raised" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=30 cmd s1c "/yesman")")" "after 30 continuations in a row\. To lift that"
 
-echo "/yesman N gives exactly N continuations"
+echo "/yesman N switches off after N continuations"
 cmd s2 "/yesman 3" >/dev/null
 for i in 1 2 3; do
 	r=$(stop s2)
@@ -253,6 +257,43 @@ put k4 'garbage'
 resume k4 >/dev/null
 check "resume leaves invalid state alone" "$(cat "$YESMAN_STATE_DIR/k4.json")" "garbage"
 check "resume ignores bad sid" "$(resume "../x")" ""
+
+echo "On later stops in a turn the praise model may decline"
+cmd la "/yesman" >/dev/null
+stub_reset
+check "declined: Claude stops" "$(STUB_MODE="done" again la 'All done.')" ""
+check "nothing spent, one model call" "$(state la) $(calls)" '{"enabled":true,"issued":0,"remaining":null} 1'
+match "later stops are offered DONE" "$(cat "$STUB_DIR/args")" 'single word DONE'
+check "a decline is not a fallback" "$(cmd la "/yesman status" | jq -r .reason | grep -c canned)" "0"
+match "praised: Claude continues" "$(reason "$(STUB_MODE=ok again la 'If you want another pass, I can tighten it.')")" '^\[Yesman 1\] .*Stub praise'
+match "first stop of a turn cannot be declined" "$(reason "$(STUB_MODE="done" stop la 'All done.')")" '^\[Yesman 2\] .*Done\.'
+check "first stop is not offered DONE" "$(grep -c 'single word DONE' "$STUB_DIR/args")" "0"
+
+echo "If that model call fails, a question mark decides"
+stub_reset
+# shellcheck disable=SC2016 # the backticks are message text
+for m in 'All done.' 'The poem is finished; nothing else is pending.' \
+	'If you want another pass, I can tighten it.' \
+	'Ran `x ? a : b` and fetched https://example.com/a?b=1 as planned.' \
+	$'Done.\n```sh\necho "why?"\n```'; do
+	check "let through: ${m//$'\n'/ }" "$(again la "$m")" ""
+done
+check "nothing spent" "$(state la)" '{"enabled":true,"issued":2,"remaining":null}'
+# shellcheck disable=SC2016
+for m in 'Want me to update the tests?' 'Tests pass. Shall I commit (or wait)?' \
+	$'Which one?\n\n- A\n- B' 'Should I use "this?"' '**Ready to ship?**' \
+	'続けますか？' 'Really continue?!' $'A stray ` here. Proceed?\nThen `x`.'; do
+	match "answered: ${m//$'\n'/ }" "$(reason "$(again la "$m")")" '^\[Yesman [0-9]+\] .*Yes\. Continue\.'
+done
+match "first stop of a turn needs no question" "$(reason "$(stop la 'All done.')")" '^\[Yesman [0-9]+\]'
+long=$(printf 'w%.0s' $(seq 200000))
+# A later stop whose message is too long for stop() to pass as an argument.
+again_long() { printf '%s' "$1" | jq -Rsc '{session_id: "la", hook_event_name: "Stop", stop_hook_active: true, last_assistant_message: .}' | bash "$STOP"; }
+match "a question longer than one argument" "$(reason "$(again_long "$long Shall I continue?")")" 'Yes\. Continue\.'
+before=$(state la)
+check "a wordy decline is a decline" "$(STUB_MODE=wordy again la 'All done.')" ""
+check "nothing spent on it" "$(state la)" "$before"
+match "a question overrules a decline" "$(reason "$(STUB_MODE="done" again_long "Should I migrate the callers? $long")")" 'Yes\. Continue\.'
 
 echo "Model-written praise"
 stub_reset

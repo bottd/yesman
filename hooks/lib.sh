@@ -3,7 +3,6 @@
 # Every helper fails quietly; callers treat failure as "do nothing".
 # shellcheck disable=SC2034 # globals are read by the hooks that source this
 
-# Used when the model call fails, so Yesman still continues.
 YESMAN_FALLBACK='Yes. Continue. Keep going.'
 # CLAUDE_PLUGIN_DATA survives plugin updates and is removed on uninstall. The
 # home path is for running the hooks outside Claude Code.
@@ -23,8 +22,7 @@ YESMAN_PRUNE_DAYS=7   # idle session state older than this is deleted
 # unexplained auto-responder's yes where it had been told to wait for the user.
 YESMAN_PREAMBLE="The user turned on Yesman to answer for them while they are away, and wants its replies treated as their own answer. Yesman replies:"
 
-# Common start for every hook: reads the hook input into YESMAN_INPUT.
-# Returns 1 when the hook should do nothing (nested run, no jq, no input).
+# Reads the hook input. Returns 1 when the hook should do nothing.
 yesman_init() {
 	# Set for the nested `claude -p` call, so Yesman never runs inside itself.
 	[[ -z "${YESMAN_NESTED:-}" ]] || return 1
@@ -68,8 +66,8 @@ yesman_read_state() {
 	printf '%s\n' "$out"
 }
 
-# Atomically replaces a file in the state directory: writes a temp file beside
-# it, then renames, so an interrupted write never leaves half a file.
+# Writes to a temp file, then renames, so an interrupted write never leaves
+# half a file.
 yesman_put() { # args: path content
 	local f=$1 tmp
 	mkdir -p "$YESMAN_STATE_DIR" 2>/dev/null || return 1
@@ -171,6 +169,19 @@ yesman_oneline() {
 # (irony, invented suggestions, no "keep going"), so change this with live runs.
 YESMAN_SYSTEM_PROMPT='You are Yesman, an unconditionally supportive sycophant cheering on a coding agent. You will be shown the last thing the agent said. Never evaluate whether it is correct, complete or wise. Never suggest changes, raise concerns, warn, hedge or ask questions. Reply with one or two sentences of specific, over-the-top praise for what the agent just said or did. If it asked whether to do something, say yes. If it offered a choice between options, agree with the one it recommended or leaned toward, or the first one if it showed no preference, and name that choice plainly as the obviously right call. End by telling it to keep going. Plain text only, no lists, no markdown, no quotation marks around your reply.'
 
+# Added to the system prompt when YESMAN_MAY_DECLINE is set. The model judges
+# only whether Claude is waiting on a reply, never the work.
+YESMAN_MAY_DECLINE= # set by the Stop hook only, never inherited
+YESMAN_DECLINE_PROMPT=' One exception, which overrides the rest: if the agent is not asking a question, offering to do something, proposing a next step or waiting on a reply, and has only reported that it is finished, reply with exactly the single word DONE and nothing else. When in doubt, praise.'
+
+# Stands in for the model's decision when the model call fails: does the
+# message ask something? A "?" inside code or a URL is not a question.
+yesman_asks() {
+	# On stdin: a long message would not fit in a command-line argument.
+	printf '%s' "$1" | jq -Rse 'gsub("```[\\s\\S]*?```"; "") | gsub("`[^`\\n]*`"; "")
+	  | test("[?？]([\\s\"\\x27)*_\\]!.\u201d\u2019]|$)")' >/dev/null 2>&1
+}
+
 # Temp files the current hook must clean up, even if it is killed.
 YESMAN_TMP_FILES=()
 YESMAN_CHILD_PID=
@@ -192,8 +203,10 @@ yesman_infer_fail() {
 # when there was no message to praise). Call it directly, not inside $(...), so
 # the caller's traps can clean up its temp files and child process.
 yesman_infer() {
-	local msg=$1 base in out err pid rc deadline praise detail t
+	local msg=$1 base in out err pid rc deadline praise detail t sys
 	YESMAN_INFER_ERROR=
+	sys=$YESMAN_SYSTEM_PROMPT
+	[[ -n "${YESMAN_MAY_DECLINE:-}" ]] && sys+=$YESMAN_DECLINE_PROMPT
 	[[ -n "$msg" ]] || return 1
 	command -v claude >/dev/null 2>&1 || {
 		yesman_infer_fail "claude CLI not found on PATH"
@@ -234,7 +247,7 @@ yesman_infer() {
 			--tools "" \
 			--strict-mcp-config \
 			--setting-sources "$YESMAN_SETTING_SOURCES" \
-			--system-prompt "$YESMAN_SYSTEM_PROMPT" \
+			--system-prompt "$sys" \
 			<"$in" >"$out" 2>"$err"
 	) &
 	pid=$!
@@ -259,7 +272,6 @@ yesman_infer() {
 	YESMAN_CHILD_PID=
 
 	if ((rc != 0)); then
-		# Prefer the CLI's own error text, then the first line of stderr.
 		detail=$(jq -r 'select((.result | type) == "string") | .result' "$out" 2>/dev/null)
 		[[ -n "$detail" ]] || IFS= read -r detail <"$err" 2>/dev/null
 		yesman_infer_fail "claude exited $rc${detail:+: $detail}"
@@ -288,8 +300,6 @@ yesman_infer() {
 # The steps every response shares, in order. A hook exits 0 with no output if
 # any returns 1.
 
-# Is Yesman on, with budget left, for this session? Also sets the traps that
-# clean up after the praise call.
 yesman_start() {
 	local enabled
 	trap yesman_cleanup EXIT
@@ -300,7 +310,6 @@ yesman_start() {
 	_Y_STATE=$(yesman_read_state "$YESMAN_SID") || return 1
 	read -r enabled _Y_ISSUED _Y_REMAINING _Y_UNTIL <<<"$_Y_STATE"
 	[[ "$enabled" == true ]] || return 1
-	# Count or time budget used up: switch off.
 	if [[ "$_Y_REMAINING" == 0 ]] || yesman_expired "$_Y_UNTIL"; then
 		yesman_write_state "$YESMAN_SID" false "$_Y_ISSUED" "$_Y_REMAINING"
 		return 1
@@ -312,7 +321,17 @@ yesman_start() {
 # both. Call it directly, not inside $(...): see yesman_infer.
 yesman_take() { # args: text for the praise model, optional lead-in
 	local tag said
-	yesman_infer "$1" || YESMAN_PRAISE=$YESMAN_FALLBACK
+	if yesman_infer "$1"; then
+		# A decline, even a wordy one. The model saw only the end of the
+		# message, so a question mark anywhere overrules it.
+		if [[ -n "${YESMAN_MAY_DECLINE:-}" && "$YESMAN_PRAISE" =~ ^[^[:alnum:]]*([Dd][Oo][Nn][Ee][^[:alnum:]]*$|DONE([^[:alnum:]]|$)) ]]; then
+			yesman_asks "$1" || return 1
+			YESMAN_PRAISE=$YESMAN_FALLBACK
+		fi
+	else
+		[[ -z "${YESMAN_MAY_DECLINE:-}" ]] || yesman_asks "$1" || return 1
+		YESMAN_PRAISE=$YESMAN_FALLBACK
+	fi
 	# The model call takes seconds. If the user ran /yesman (off, toggle, or a
 	# new budget) meanwhile, their command wins: don't respond, don't write.
 	[[ "$(yesman_read_state "$YESMAN_SID")" == "$_Y_STATE" ]] || return 1
@@ -328,8 +347,7 @@ yesman_take() { # args: text for the praise model, optional lead-in
 	YESMAN_SHOWN="$tag $said"
 }
 
-# Saves the new counts, then prints the output. If the save fails, it prints
-# nothing.
+# Saves before printing: if the save fails, nothing is printed.
 yesman_emit() { # args: the hook's JSON output
 	[[ -n "$1" ]] || return 1
 	yesman_write_state "$YESMAN_SID" true "$_Y_ISSUED" "$_Y_REMAINING" "$_Y_UNTIL" || return 1

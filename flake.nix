@@ -1,5 +1,5 @@
 {
-  description = "Yesman: unconditional praise on every attempted stop (Claude Code plugin)";
+  description = "Yesman: unconditional praise when Claude tries to stop (Claude Code plugin)";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-25.11";
@@ -34,6 +34,10 @@
             nixpkgs-fmt.enable = true; # *.nix
             shfmt.enable = true; # *.sh
             shellcheck.enable = true; # *.sh
+            prettier = {
+              enable = true;
+              includes = [ "*.md" ];
+            };
           };
         };
 
@@ -57,6 +61,8 @@
 
         devShells.default = pkgs.mkShell {
           name = "yesman";
+
+          inherit (pre-commit-check) shellHook;
 
           packages = with pkgs; [
             bash

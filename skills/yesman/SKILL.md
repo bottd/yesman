@@ -1,6 +1,6 @@
 ---
 name: yesman
-description: "Toggle unconditional praise on every stop. /yesman [N | 30m | 2h | off | status]"
+description: "Toggle unconditional praise when Claude stops. /yesman [N | 30m | 2h | off | status]"
 argument-hint: "[N | 30m | 2h | off | status]"
 disable-model-invocation: true
 ---

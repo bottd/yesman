@@ -6,19 +6,19 @@
 claude --plugin-dir .      # try the checkout without installing it
 bash tests/run.sh          # hook tests, with a stub model
 bash tests/e2e.sh          # a real Claude Code session; spends a few Haiku calls
-nix fmt                    # shfmt, shellcheck, nixpkgs-fmt
+nix fmt                    # shfmt, shellcheck, nixpkgs-fmt, prettier for *.md
 claude plugin validate .
 ```
 
 ## Layout
 
-| Path | What it is |
-|---|---|
-| `hooks/` | The hooks and their shared `lib.sh`. The comments there explain the design |
-| `skills/yesman/` | The `/yesman` entry for autocomplete; the command itself is handled by `hooks/command.sh` |
-| `tests/` | `run.sh` (stubbed) and `e2e.sh` (real session) |
-| `assets/src/` | Sources for the logo, the site and the link-preview card |
-| `assets/`, `site/` | Generated. Don't edit by hand |
+| Path               | What it is                                                                                |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| `hooks/`           | The hooks and their shared `lib.sh`. The comments there explain the design                |
+| `skills/yesman/`   | The `/yesman` entry for autocomplete; the command itself is handled by `hooks/command.sh` |
+| `tests/`           | `run.sh` (stubbed) and `e2e.sh` (real session)                                            |
+| `assets/src/`      | Sources for the logo, the site and the link-preview card                                  |
+| `assets/`, `site/` | Generated. Don't edit by hand                                                             |
 
 ## Logo, site and card
 
