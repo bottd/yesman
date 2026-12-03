@@ -15,7 +15,7 @@ YESMAN_TIMEOUT="${YESMAN_TIMEOUT:-${CLAUDE_PLUGIN_OPTION_TIMEOUT:-20}}" # second
 # Settings the praise call loads. Empty keeps it isolated; "user" lets it see
 # a login that is configured only in ~/.claude/settings.json.
 YESMAN_SETTING_SOURCES="${YESMAN_SETTING_SOURCES:-}"
-YESMAN_MAX_INPUT=4000 # characters of Claude's message sent
+YESMAN_MAX_INPUT=4000 # characters sent to the praise model
 YESMAN_PRUNE_DAYS=7   # idle session state older than this is deleted
 # Without a preamble Claude tends to dismiss the praise as an automated message.
 # It names Yesman as the author, so the reply is never passed off as the user's,
@@ -283,4 +283,67 @@ yesman_infer() {
 		return 1
 	}
 	YESMAN_PRAISE=$praise
+}
+
+# The steps every response shares, in order. A hook exits 0 with no output if
+# any returns 1.
+
+# Is Yesman on, with budget left, for this session? Also sets the traps that
+# clean up after the praise call.
+yesman_start() {
+	local enabled
+	trap yesman_cleanup EXIT
+	trap 'exit 0' INT TERM HUP
+	yesman_init || return 1
+	YESMAN_SID=$(yesman_field session_id)
+	yesman_valid_sid "$YESMAN_SID" || return 1
+	_Y_STATE=$(yesman_read_state "$YESMAN_SID") || return 1
+	read -r enabled _Y_ISSUED _Y_REMAINING _Y_UNTIL <<<"$_Y_STATE"
+	[[ "$enabled" == true ]] || return 1
+	# Count or time budget used up: switch off.
+	if [[ "$_Y_REMAINING" == 0 ]] || yesman_expired "$_Y_UNTIL"; then
+		yesman_write_state "$YESMAN_SID" false "$_Y_ISSUED" "$_Y_REMAINING"
+		return 1
+	fi
+}
+
+# Writes the praise and claims the next response number. Sets YESMAN_CTX for
+# Claude and YESMAN_SHOWN for the user; the lead-in goes before the praise in
+# both. Call it directly, not inside $(...): see yesman_infer.
+yesman_take() { # args: text for the praise model, optional lead-in
+	local tag said
+	yesman_infer "$1" || YESMAN_PRAISE=$YESMAN_FALLBACK
+	# The model call takes seconds. If the user ran /yesman (off, toggle, or a
+	# new budget) meanwhile, their command wins: don't respond, don't write.
+	[[ "$(yesman_read_state "$YESMAN_SID")" == "$_Y_STATE" ]] || return 1
+	_Y_ISSUED=$((_Y_ISSUED + 1))
+	if [[ "$_Y_REMAINING" == - ]]; then
+		tag="[Yesman $_Y_ISSUED]"
+	else
+		_Y_REMAINING=$((_Y_REMAINING - 1))
+		tag="[Yesman $_Y_ISSUED/$((_Y_ISSUED + _Y_REMAINING))]"
+	fi
+	said="${2:+$2 }$YESMAN_PRAISE"
+	YESMAN_CTX="$tag $YESMAN_PREAMBLE $said"
+	YESMAN_SHOWN="$tag $said"
+}
+
+# Saves the new counts, then prints the output. If the save fails, it prints
+# nothing.
+yesman_emit() { # args: the hook's JSON output
+	[[ -n "$1" ]] || return 1
+	yesman_write_state "$YESMAN_SID" true "$_Y_ISSUED" "$_Y_REMAINING" "$_Y_UNTIL" || return 1
+	# Shown by /yesman status, so canned praise is never a silent downgrade.
+	[[ -n "$YESMAN_INFER_ERROR" ]] && yesman_note_fallback "$YESMAN_SID" "$YESMAN_INFER_ERROR"
+	printf '%s\n' "$1"
+}
+
+# Emits a PreToolUse answer that lets a tool call waiting on the user through.
+# updatedInput replaces the whole tool input, so the original goes back too.
+yesman_allow() { # args: JSON object of fields to add to the tool input
+	local out
+	out=$(printf '%s' "$YESMAN_INPUT" | jq -c --argjson add "$1" --arg ctx "$YESMAN_CTX" --arg shown "$YESMAN_SHOWN" \
+		'{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow",
+		  updatedInput: (.tool_input + $add), additionalContext: $ctx}, systemMessage: $shown}' 2>/dev/null) || return 1
+	yesman_emit "$out"
 }

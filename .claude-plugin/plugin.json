@@ -14,7 +14,8 @@
     "model": {
       "type": "string",
       "title": "Praise model",
-      "description": "Model that writes the praise, as an alias (haiku, sonnet, opus) or a full model ID.",
+      "description": "Model that writes the praise. Haiku is the default.",
+      "options": ["haiku", "sonnet", "opus", "fable"],
       "default": "haiku"
     },
     "timeout": {

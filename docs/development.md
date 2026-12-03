@@ -14,7 +14,7 @@ claude plugin validate .
 
 | Path | What it is |
 |---|---|
-| `hooks/` | The three hooks and their shared `lib.sh`. The comments there explain the design |
+| `hooks/` | The hooks and their shared `lib.sh`. The comments there explain the design |
 | `skills/yesman/` | The `/yesman` entry for autocomplete; the command itself is handled by `hooks/command.sh` |
 | `tests/` | `run.sh` (stubbed) and `e2e.sh` (real session) |
 | `assets/src/` | Sources for the logo, the site and the link-preview card |

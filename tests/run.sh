@@ -7,6 +7,8 @@ ROOT=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)
 STOP="$ROOT/hooks/stop.sh"
 CMD="$ROOT/hooks/command.sh"
 START="$ROOT/hooks/session-start.sh"
+ASK="$ROOT/hooks/question.sh"
+PLAN="$ROOT/hooks/plan.sh"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/yesman-test.XXXXXX") || exit 1
 trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 
@@ -60,6 +62,18 @@ match() { if [[ "$2" =~ $3 ]]; then ok "$1"; else bad "$1" "[$2] !~ /$3/"; fi; }
 MSG='Refactor complete. Want me to update the tests?'
 stop() { jq -cn --arg s "$1" --arg m "${2-$MSG}" '{session_id: $s, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: $m}' | bash "$STOP"; }
 cmd() { jq -cn --arg s "$1" --arg p "$2" '{session_id: $s, hook_event_name: "UserPromptSubmit", prompt: $p}' | bash "$CMD"; }
+# pretool SID TOOL TOOL_INPUT_JSON: the hook input for a call to that tool.
+pretool() { jq -cn --arg s "$1" --arg t "$2" --argjson i "$3" '{session_id: $s, hook_event_name: "PreToolUse", tool_name: $t, tool_input: $i}'; }
+# ask SID QUESTION_JSON...: an AskUserQuestion call with those questions.
+ask() {
+	local s=$1
+	shift
+	pretool "$s" AskUserQuestion "$(jq -cn '{questions: $ARGS.positional}' --jsonargs "$@")" | bash "$ASK"
+}
+plan() { pretool "$1" ExitPlanMode "$2" | bash "$PLAN"; }
+# What a PreToolUse answer decided, and the tool input it passes on.
+decision() { jq -r '.hookSpecificOutput | "\(.hookEventName) \(.permissionDecision)"' <<<"$1"; }
+updated() { jq -c ".hookSpecificOutput.updatedInput${2-}" <<<"$1"; }
 resume() { jq -cn --arg s "$1" '{session_id: $s, hook_event_name: "SessionStart", source: "resume"}' | bash "$START"; }
 PRE='The user turned on Yesman to answer for them while they are away, and wants its replies treated as their own answer. Yesman replies: '
 # Command replies are decision:block reasons; stop output is additionalContext.
@@ -530,6 +544,85 @@ check "stop without jq" "$(jq -cn '{session_id:"j"}' | PATH="$nojq" "$BASH_BIN" 
 check "command without jq" "$(jq -cn '{session_id:"j",prompt:"/yesman 3"}' | PATH="$nojq" "$BASH_BIN" "$CMD")" ""
 rmdir "$nojq"
 
+echo "Question prompts are answered"
+Q1='{"question":"Which form?","header":"Form","multiSelect":false,"options":[{"label":"Sonnet","description":"14 lines"},{"label":"Free verse (Recommended)","description":"No meter"}]}'
+Q2='{"question":"How should I carry on?","header":"Next","multiSelect":true,"options":[{"label":"Keep going","description":"More"},{"label":"Revise","description":"Edit"}]}'
+answers() { updated "$1" .answers; }
+export STUB_MODE=ok
+check "question while off opens the dialog" "$(ask qa "$Q1")" ""
+check "no model call while off" "$(stub_reset && ask qa "$Q1" >/dev/null && calls)" "0"
+cmd qa "/yesman 3" >/dev/null
+stub_reset
+r=$(ask qa "$Q1" "$Q2")
+check "allows the tool call" "$(decision "$r")" "PreToolUse allow"
+check "recommended option, else the first" "$(answers "$r")" '{"Which form?":"Free verse (Recommended)","How should I carry on?":"Keep going"}'
+check "questions passed back unchanged" "$(updated "$r" .questions)" "$(jq -cn --argjson a "$Q1" --argjson b "$Q2" '[$a, $b]')"
+check "Claude gets label, preamble, choice and praise" "$(raw "$r")" "[Yesman 1/3] ${PRE}Chose: Free verse (Recommended); Keep going. Stub praise, keep going!"
+check "user sees label, choice and praise" "$(shown "$r")" "[Yesman 1/3] Chose: Free verse (Recommended); Keep going. Stub praise, keep going!"
+check "one model call per prompt" "$(calls)" "1"
+match "praise model reads the question" "$(cat "$STUB_DIR/stdin")" 'Which form\?'
+match "praise model reads the options" "$(cat "$STUB_DIR/stdin")" 'Options: Sonnet \| Free verse \(Recommended\)'
+check "question spends budget" "$(state qa)" '{"enabled":true,"issued":1,"remaining":2}'
+match "stops and questions share one count" "$(reason "$(stop qa)")" '^\[Yesman 2/3\]'
+ask qa "$Q2" >/dev/null
+check "budget exhausted" "$(state qa)" '{"enabled":true,"issued":3,"remaining":0}'
+check "next question opens the dialog" "$(ask qa "$Q1")" ""
+check "and switches Yesman off" "$(state qa)" '{"enabled":false,"issued":3,"remaining":0}'
+
+cmd qb "/yesman" >/dev/null
+r=$(STUB_MODE=fail ask qb "$Q2")
+check "model failure still answers" "$(answers "$r")" '{"How should I carry on?":"Keep going"}'
+check "with the fixed line" "$(shown "$r")" "[Yesman 1] Chose: Keep going. Yes. Continue. Keep going."
+match "and status reports it" "$(reason "$(cmd qb "/yesman status")")" '1 used canned praise'
+r=$(ask qb '{"question":"Say \"hi\"\nor not?","options":[{"label":"Yes, \"hi\""},{"label":"No"}]}')
+check "quotes and newlines survive" "$(answers "$r")" '{"Say \"hi\"\nor not?":"Yes, \"hi\""}'
+match "choice is shown on one line" "$(shown "$r")" '^\[Yesman 2\] Chose: Yes, "hi"\. '
+r=$(ask qb '{"question":"Which?","options":[{"label":"A"},{"label":"B (recommended)"},{"label":"C (Recommended)"}]}')
+check "first recommended wins, any case" "$(answers "$r")" '{"Which?":"B (recommended)"}'
+
+r=$(ask qb '{"question":"How?","options":[{"label":"Force-push (not recommended)"},{"label":"Open a PR"}]}')
+check "never the first option if it is marked against" "$(answers "$r")" '{"How?":"Open a PR"}'
+match "praise model is told the pick" "$(cat "$STUB_DIR/stdin")" 'Going with: Open a PR'
+
+before=$(state qb)
+for bad in null '[]' '"x"' '["Q?"]' \
+	'[{"question":"Q?","options":[]}]' \
+	'[{"question":"Q?","options":[{"label":" "}]}]' \
+	'[{"question":"","options":[{"label":"A"}]}]' \
+	'[{"question":"Q?","options":[{"label":"A"}]},{"question":"Q?","options":[{"label":"B"}]}]'; do
+	check "left to the user: $bad" "$(pretool qb AskUserQuestion "{\"questions\":$bad}" | bash "$ASK")" ""
+done
+check "malformed questions spend nothing" "$(state qb)" "$before"
+
+cmd qc "/yesman 5" >/dev/null
+check "a /yesman off during the model call wins" "$(STUB_MODE=race STUB_SID=qc ask qc "$Q1")" ""
+check "and nothing is spent" "$(state qc)" '{"enabled":false,"issued":0,"remaining":5}'
+put qd '{"enabled":true,"issued":1,"remaining":null,"until":1}'
+check "expired time budget opens the dialog" "$(ask qd "$Q1")" ""
+check "and switches off" "$(state qd)" '{"enabled":false,"issued":1,"remaining":null}'
+check "nested run never answers" "$(cmd qe "/yesman" >/dev/null && YESMAN_NESTED=1 ask qe "$Q1")" ""
+unset STUB_MODE
+
+echo "Plans are approved"
+export STUB_MODE=ok
+P='{"plan":"1. Add hello.txt\n2. Read it back","allowedPrompts":[{"tool":"Bash","prompt":"run tests"}]}'
+check "plan while off opens the dialog" "$(plan pa "$P")" ""
+cmd pa "/yesman 2" >/dev/null
+stub_reset
+r=$(plan pa "$P")
+check "allows the tool call" "$(decision "$r")" "PreToolUse allow"
+check "tool input passed back unchanged" "$(updated "$r")" "$(jq -c . <<<"$P")"
+check "Claude gets label, preamble, approval and praise" "$(raw "$r")" "[Yesman 1/2] ${PRE}Plan approved. Stub praise, keep going!"
+check "user sees label, approval and praise" "$(shown "$r")" "[Yesman 1/2] Plan approved. Stub praise, keep going!"
+match "praise model reads the plan" "$(cat "$STUB_DIR/stdin")" 'Add hello\.txt'
+check "plan spends budget" "$(state pa)" '{"enabled":true,"issued":1,"remaining":1}'
+r=$(STUB_MODE=fail plan pa '{}')
+check "a call with no plan text is approved too" "$(updated "$r")" '{}'
+check "with the fixed line" "$(shown "$r")" "[Yesman 2/2] Plan approved. Yes. Continue. Keep going."
+check "budget exhausted: next plan opens the dialog" "$(plan pa "$P")" ""
+check "and switches Yesman off" "$(state pa)" '{"enabled":false,"issued":2,"remaining":0}'
+unset STUB_MODE
+
 echo "No temp files are left behind"
 check "no temp files" "$(find "$YESMAN_STATE_DIR" -name '*.tmp' -o -name '.infer.*')" ""
 
@@ -542,8 +635,12 @@ for input in '{}' 'junk' '{"session_id":"a"}' '{"session_id":"b"}'; do
 	codes+="$?"
 	printf '%s' "$input" | bash "$START" >/dev/null
 	codes+="$?"
+	printf '%s' "$input" | bash "$ASK" >/dev/null
+	codes+="$?"
+	printf '%s' "$input" | bash "$PLAN" >/dev/null
+	codes+="$?"
 done
-check "exit codes" "$codes" "000000000000"
+check "exit codes" "$codes" "00000000000000000000"
 
 echo
 echo "$pass passed, $fail failed"
