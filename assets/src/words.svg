@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600" viewBox="0 0 1000 600">
+<text id="yesman" x="0" y="100" font-family="Archivo Black" font-size="100">yesman</text>
+<text id="lgtm" x="0" y="250" font-family="Archivo Black" font-size="100" letter-spacing="4">LGTM</text>
+<text id="forever" x="0" y="400" font-family="Archivo Black" font-size="100">forever</text>
+</svg>

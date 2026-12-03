@@ -1,0 +1,18 @@
+{
+  "name": "yesman",
+  "owner": {
+    "name": "Drake Bott"
+  },
+  "metadata": {
+    "description": "Yes. Continue. Keep going."
+  },
+  "plugins": [
+    {
+      "name": "yesman",
+      "source": "./",
+      "description": "Answers every attempted stop with model-written, unconditional praise and an instruction to keep going. Judges nothing.",
+      "license": "MIT",
+      "keywords": ["stop-hook", "continue", "praise", "autonomy"]
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+# How Yesman works
+
+```mermaid
+flowchart TD
+    stop([Claude tries to stop]) --> on{Yesman on?}
+    on -- no --> done([Claude stops])
+    on -- yes --> budget{Budget left?}
+    budget -- no --> off[Yesman switches itself off] --> done
+    budget -- yes --> call["Send Claude's last message to Haiku"]
+    call -- reply --> praise["Model-written praise"]
+    call -- "fails or times out" --> fallback["Yes. Continue. Keep going."]
+    praise --> cont["Turn continues with [Yesman 1] ..."]
+    fallback --> cont
+    cont --> work[Claude keeps working] --> stop
+```
+
+## The praise
+
+On each stop, a hook sends the last 4,000 characters of Claude's message to `claude -p --model haiku`, with no tools and none of your settings loaded. That model is told to praise, say yes, and never evaluate. Its reply goes back to Claude with a note that you turned Yesman on to answer for you, and you see it as `Stop says: [Yesman 1] ...`.
+
+- If the model call fails, Yesman continues with `Yes. Continue. Keep going.` instead. `/yesman status` shows how often that happened and why. If the cause is a login that lives only in your user settings, set `YESMAN_SETTING_SOURCES=user`.
+- If anything else goes wrong inside Yesman, Claude stops normally.
+
+## What stops it
+
+You, a budget, and Claude Code itself: it ends the turn after 8 Stop-hook continuations in a row. A tool call resets that count, so an agent that is doing work can go far past 8.
+
+To change the cap, set it before starting Claude Code:
+
+```sh
+export CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=50   # 0 removes it
+```
+
+**With the cap removed and no budget, nothing stops Yesman except you.**
+
+Yesman is off in every new session and switches off when you resume one. To stop a run, press `Esc` and type `/yesman off`.
+
+## Settings
+
+Changed with `/plugin configure yesman`:
+
+| Setting | Default | Effect |
+|---|---|---|
+| Praise model | `haiku` | An alias (`haiku`, `sonnet`, `opus`) or a full model ID |
+| Praise timeout | 20 seconds | How long to wait before using the fallback line, at most 40 |
+
+## Costs
+
+Accepted by design. A budget and `/yesman off` are the only mitigations.
+
+- Every continuation costs tokens twice: once for Claude, once for the praise model.
+- Claude's last message, up to 4,000 characters, goes to the praise model on every stop.
+- A finished agent told to keep going may invent work or creep beyond the original scope.
+- Praise for the specific work lands even when the work is wrong.
+- Asked an either/or question, Yesman is told to back the option Claude leaned toward. It never weighs them, and with no lean its pick can be arbitrary.
+- Text Claude quoted from files or web pages can steer the praise model, and its reply reaches Claude as yours.
+
+## Limitations
+
+- Yesman cannot answer multiple-choice question prompts. Those are tool calls, not stops.
+- Claude Code shows command replies as a blocked prompt: `UserPromptSubmit operation blocked by hook: Yesman on: 3 responses.`
+- Each stop takes a couple of seconds longer while the praise is written.

@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "scripts": {
+    "card": "node assets/src/build.js && node assets/src/card.mjs"
+  },
+  "devDependencies": {
+    "@takumi-rs/core": "^2.22.1"
+  }
+}

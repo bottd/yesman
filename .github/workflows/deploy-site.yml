@@ -1,0 +1,43 @@
+# Publishes site/ to Cloudflare Pages (https://yesman.drake.dev/).
+#
+# Needs two repository secrets:
+#   CLOUDFLARE_API_TOKEN   a token with the "Cloudflare Pages: Edit" permission
+#   CLOUDFLARE_ACCOUNT_ID  the account that owns the Pages project
+name: Deploy site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "assets/src/**"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # site/ is committed build output. Fail if it no longer matches its
+      # sources, so a hand edit to site/index.html never ships.
+      - name: Check site/ is built from its sources
+        run: |
+          node assets/src/build.js
+          git diff --exit-code -- site/ assets/
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          packageManager: npm
+          command: pages deploy site --project-name=yesman --branch=main

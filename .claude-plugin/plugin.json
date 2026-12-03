@@ -1,0 +1,29 @@
+{
+  "name": "yesman",
+  "version": "0.1.0",
+  "description": "Answers every attempted stop with model-written, unconditional praise and an instruction to keep going. Judges nothing.",
+  "author": {
+    "name": "Drake Bott"
+  },
+  "homepage": "https://yesman.drake.dev/",
+  "repository": "https://github.com/bottd/yesman",
+  "license": "MIT",
+  "keywords": ["stop-hook", "continue", "praise", "autonomy"],
+  "icon": "assets/yesman-icon.png",
+  "userConfig": {
+    "model": {
+      "type": "string",
+      "title": "Praise model",
+      "description": "Model that writes the praise, as an alias (haiku, sonnet, opus) or a full model ID.",
+      "default": "haiku"
+    },
+    "timeout": {
+      "type": "number",
+      "title": "Praise timeout (seconds)",
+      "description": "How long to wait for the praise before using the fixed fallback line.",
+      "default": 20,
+      "min": 1,
+      "max": 40
+    }
+  }
+}

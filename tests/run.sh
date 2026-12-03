@@ -1,0 +1,550 @@
+#!/usr/bin/env bash
+# Yesman hook tests. Requires bash and jq. Run: bash tests/run.sh
+# A stub `claude` is put first on PATH, so no test ever calls a real model.
+set -u
+
+ROOT=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)
+STOP="$ROOT/hooks/stop.sh"
+CMD="$ROOT/hooks/command.sh"
+START="$ROOT/hooks/session-start.sh"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/yesman-test.XXXXXX") || exit 1
+trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+
+export CLAUDE_PLUGIN_ROOT="$ROOT"
+export YESMAN_STATE_DIR="$WORK/state"
+unset CLAUDE_CODE_STOP_HOOK_BLOCK_CAP YESMAN_NESTED YESMAN_MODEL YESMAN_TIMEOUT YESMAN_SETTING_SOURCES \
+	CLAUDE_PLUGIN_DATA CLAUDE_PLUGIN_OPTION_MODEL CLAUDE_PLUGIN_OPTION_TIMEOUT
+
+# Stub claude. STUB_MODE: fail (default) | ok | error | garbage | multiline |
+# quote | empty | long | slow | race | stderr. Every call records its stdin, args and environment.
+mkdir -p "$WORK/bin" "$WORK/stub"
+cat >"$WORK/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+d="$STUB_DIR"
+cat > "$d/stdin"
+printf '%s\n' "$@" > "$d/args"
+printf 'nested=%s pwd=%s\n' "${YESMAN_NESTED:-}" "$PWD" > "$d/env"
+echo x >> "$d/calls"
+case "${STUB_MODE:-fail}" in
+  ok)        jq -cn '{type:"result", is_error:false, result:"  Stub praise, keep going!  "}' ;;
+  error)     jq -cn '{type:"result", is_error:true, result:"API Error"}' ;;
+  garbage)   echo "Warning: this sign-in ends soon" ;;
+  multiline) jq -cn '{is_error:false, result:"Line one.\nLine two.\r\n"}' ;;
+  quote)     jq -cn '{is_error:false, result:"Quote \" and \\ backslash"}' ;;
+  empty)     jq -cn '{is_error:false, result:"   "}' ;;
+  long)      jq -cn --arg r "$(printf 'w%.0s' $(seq 900))" '{is_error:false, result:$r}' ;;
+  slow)      exec sleep 31.7 ;;
+  stderr)    echo "Not logged in" >&2; exit 3 ;;
+  race)      jq -cn --arg s "$STUB_SID" '{session_id:$s, prompt:"/yesman off"}' | env -u YESMAN_NESTED bash "$STUB_CMD" >/dev/null
+             jq -cn '{is_error:false, result:"Praise after off"}' ;;
+  *)         exit 1 ;;
+esac
+STUB
+chmod +x "$WORK/bin/claude"
+export PATH="$WORK/bin:$PATH" STUB_DIR="$WORK/stub" STUB_CMD="$CMD"
+stub_reset() { rm -f "$STUB_DIR"/*; }
+
+pass=0 fail=0
+ok() {
+	pass=$((pass + 1))
+	printf '  ok   %s\n' "$1"
+}
+bad() {
+	fail=$((fail + 1))
+	printf '  FAIL %s\n' "$1"
+	[[ $# -gt 1 ]] && printf '       %s\n' "$2"
+}
+check() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "expected [$3] got [$2]"; fi; }
+match() { if [[ "$2" =~ $3 ]]; then ok "$1"; else bad "$1" "[$2] !~ /$3/"; fi; }
+
+MSG='Refactor complete. Want me to update the tests?'
+stop() { jq -cn --arg s "$1" --arg m "${2-$MSG}" '{session_id: $s, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: $m}' | bash "$STOP"; }
+cmd() { jq -cn --arg s "$1" --arg p "$2" '{session_id: $s, hook_event_name: "UserPromptSubmit", prompt: $p}' | bash "$CMD"; }
+resume() { jq -cn --arg s "$1" '{session_id: $s, hook_event_name: "SessionStart", source: "resume"}' | bash "$START"; }
+PRE='The user turned on Yesman to answer for them while they are away, and wants its replies treated as their own answer. Yesman replies: '
+# Command replies are decision:block reasons; stop output is additionalContext.
+# reason strips the fixed preamble, for readable assertions; raw keeps it.
+raw() { jq -r '.reason // .hookSpecificOutput.additionalContext // empty' <<<"$1"; }
+reason() { jq -r --arg p "$PRE" '(.reason // .hookSpecificOutput.additionalContext) | sub("(?<l>^\\[Yesman [^]]*\\] )" + $p; "\(.l)")' <<<"$1"; }
+# "yes" when stop output continues the turn.
+continues() { jq -r 'if .hookSpecificOutput.hookEventName == "Stop" and (.hookSpecificOutput.additionalContext | type) == "string" and .decision == null then "yes" else "no" end' <<<"$1" 2>/dev/null; }
+shown() { jq -r '.systemMessage' <<<"$1"; }
+put() {
+	mkdir -p "$YESMAN_STATE_DIR"
+	printf '%s' "$2" >"$YESMAN_STATE_DIR/$1.json"
+}
+state() { jq -c . "$YESMAN_STATE_DIR/$1.json" 2>/dev/null; }
+calls() { [[ -f "$STUB_DIR/calls" ]] && grep -c . "$STUB_DIR/calls" || echo 0; }
+
+CAP_TAIL=' Claude Code still ends a turn after 8 continuations in a row. To lift that, start Claude Code with CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0.'
+ON_MSG="Yesman on. Every stop gets praise until you run /yesman again.$CAP_TAIL"
+
+echo "Disabled by default"
+check "stop without state passes" "$(stop s1)" ""
+check "no state file created" "$(state s1)" ""
+check "no model call while off" "$(calls)" "0"
+
+echo "Plain /yesman toggles, with no limit"
+r=$(cmd s1 "/yesman")
+check "on reply" "$(reason "$r")" "$ON_MSG"
+check "decision is block" "$(jq -r .decision <<<"$r")" "block"
+check "state" "$(state s1)" '{"enabled":true,"issued":0,"remaining":null}'
+for i in 1 2 3; do
+	match "stop $i blocks, unnumbered budget" "$(reason "$(stop s1)")" "^\[Yesman $i\] [^ ]"
+done
+check "state after 3" "$(state s1)" '{"enabled":true,"issued":3,"remaining":null}'
+check "second /yesman turns off" "$(reason "$(cmd s1 "/yesman")")" "Yesman off."
+check "off keeps counts" "$(state s1)" '{"enabled":false,"issued":3,"remaining":null}'
+check "stop passes when off" "$(stop s1)" ""
+check "third /yesman turns on again" "$(reason "$(cmd s1 "/yesman")")" "$ON_MSG"
+check "counter restarts" "$(state s1)" '{"enabled":true,"issued":0,"remaining":null}'
+check "unlimited, cap disabled" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0 cmd s1b "/yesman")")" \
+	"Yesman on. Every stop gets praise until you run /yesman again. With CLAUDE_CODE_STOP_HOOK_BLOCK_CAP disabled, nothing else stops it: Claude keeps going until you run /yesman off."
+match "unlimited, cap raised" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=30 cmd s1c "/yesman")")" "after 30 continuations in a row\. To lift that"
+
+echo "/yesman N gives exactly N continuations"
+cmd s2 "/yesman 3" >/dev/null
+for i in 1 2 3; do
+	r=$(stop s2)
+	check "stop $i continues" "$(continues "$r")" "yes"
+	match "stop $i prefix" "$(reason "$r")" "^\[Yesman $i/3\] [^ ]"
+done
+check "state after 3" "$(state s2)" '{"enabled":true,"issued":3,"remaining":0}'
+check "4th stop passes silently" "$(stop s2)" ""
+check "disabled after exhaustion" "$(state s2)" '{"enabled":false,"issued":3,"remaining":0}'
+check "5th stop passes" "$(stop s2)" ""
+check "/yesman after exhaustion turns on" "$(reason "$(cmd s2 "/yesman")")" "$ON_MSG"
+put s2b '{"enabled":true,"issued":3,"remaining":0}'
+check "/yesman with spent budget turns on" "$(reason "$(cmd s2b "/yesman")")" "$ON_MSG"
+cmd s2c "/yesman 4" >/dev/null
+stop s2c >/dev/null
+check "/yesman with budget left turns off" "$(reason "$(cmd s2c "/yesman")")" "Yesman off."
+check "budget kept when toggled off" "$(state s2c)" '{"enabled":false,"issued":1,"remaining":3}'
+
+echo "/yesman N resets the budget"
+cmd s3 "/yesman 3" >/dev/null
+stop s3 >/dev/null
+stop s3 >/dev/null
+check "N while on does not toggle" "$(reason "$(cmd s3 "/yesman 5")")" "Yesman on: 5 responses."
+check "reset state" "$(state s3)" '{"enabled":true,"issued":0,"remaining":5}'
+match "counter restarts" "$(reason "$(stop s3)")" '^\[Yesman 1/5\]'
+cmd s3b "/yesman" >/dev/null
+stop s3b >/dev/null
+check "N switches unlimited to a budget" "$(reason "$(cmd s3b "/yesman 2")")" "Yesman on: 2 responses."
+check "budget state" "$(state s3b)" '{"enabled":true,"issued":0,"remaining":2}'
+
+echo "Invalid counts are rejected"
+cmd s4 "/yesman 2" >/dev/null
+for a in 0 -1 abc 08 1.5 "3 4" 1234567 " 0x10" "status now" "on" 0m 30s 5x 12345m 1.5h "30 m" m; do
+	r=$(cmd s4 "/yesman $a")
+	match "reject '$a'" "$(reason "$r")" '^Yesman: invalid argument'
+done
+check "state untouched" "$(state s4)" '{"enabled":true,"issued":0,"remaining":2}'
+check "max count accepted" "$(reason "$(cmd s4b "/yesman 999999")" | cut -d' ' -f1-4)" "Yesman on: 999999 responses."
+
+echo "Command forms and pass-through"
+check "namespaced form" "$(reason "$(cmd s5 "/yesman:yesman 2")")" "Yesman on: 2 responses."
+check "surrounding whitespace" "$(reason "$(cmd s5 "  /yesman   4  ")")" "Yesman on: 4 responses."
+check "singular" "$(reason "$(cmd s5 "/yesman 1")")" "Yesman on: 1 response."
+check "namespaced toggle" "$(reason "$(cmd s5n "/yesman:yesman")")" "$ON_MSG"
+for p in "/yesmanx" "please /yesman" "yesman 3" "/yes" "fix the tests"; do
+	check "pass through '$p'" "$(cmd s6 "$p")" ""
+done
+check "pass-through creates no state" "$(state s6)" ""
+
+echo "Multi-line prompts"
+for p in $'/yesman\nfix the build' $'/yesman 3\nand also fix the build' $'/yesman\n\nmore' $'/yesman status\nx'; do
+	match "refuse ${p//$'\n'/\\n}" "$(reason "$(cmd s7 "$p")")" "^Yesman: put /yesman on its own line"
+done
+check "refusals change nothing" "$(state s7)" ""
+check "trailing newline is fine" "$(reason "$(cmd s7 $'/yesman\n')")" "$ON_MSG"
+check "trailing blank lines are fine (toggles off)" "$(reason "$(cmd s7 $'  /yesman  \n\n  ')")" "Yesman off."
+
+echo "Two sessions hold independent state"
+cmd a "/yesman 2" >/dev/null
+cmd b "/yesman 5" >/dev/null
+stop a >/dev/null
+stop a >/dev/null
+stop a >/dev/null
+check "a exhausted" "$(state a)" '{"enabled":false,"issued":2,"remaining":0}'
+check "b untouched" "$(state b)" '{"enabled":true,"issued":0,"remaining":5}'
+match "b still continues" "$(reason "$(stop b)")" '^\[Yesman 1/5\]'
+
+echo "/yesman off"
+cmd c "/yesman 5" >/dev/null
+stop c >/dev/null
+check "off reply" "$(reason "$(cmd c "/yesman off")")" "Yesman off."
+check "off state" "$(state c)" '{"enabled":false,"issued":1,"remaining":4}'
+check "stop passes after off" "$(stop c)" ""
+check "off is idempotent (does not toggle)" "$(reason "$(cmd c "/yesman off")")" "Yesman off."
+check "still off" "$(state c)" '{"enabled":false,"issued":1,"remaining":4}'
+check "off without state" "$(reason "$(cmd c2 "/yesman off")")" "Yesman is already off."
+cmd c3 "/yesman" >/dev/null
+stop c3 >/dev/null
+check "off from unlimited" "$(reason "$(cmd c3 "/yesman off")")" "Yesman off."
+check "off unlimited state" "$(state c3)" '{"enabled":false,"issued":1,"remaining":null}'
+
+echo "/yesman status"
+export STUB_MODE=ok # model praise, so no fallback note in these replies
+check "status, none" "$(reason "$(cmd d "/yesman status")")" "Yesman: off. No responses issued in this session."
+cmd d "/yesman 6" >/dev/null
+stop d >/dev/null
+stop d >/dev/null
+check "status, on" "$(reason "$(cmd d "/yesman status")")" "Yesman: on. 2 issued, 4 remaining (budget 6)."
+check "status does not consume" "$(state d)" '{"enabled":true,"issued":2,"remaining":4}'
+cmd d "/yesman off" >/dev/null
+check "status, off" "$(reason "$(cmd d "/yesman status")")" "Yesman: off. 2 issued, 4 unused (budget 6)."
+cmd du "/yesman" >/dev/null
+stop du >/dev/null
+check "status, unlimited on" "$(reason "$(cmd du "/yesman status")")" \
+	"Yesman: on. 1 issued, no limit. Claude Code still ends a turn after 8 continuations in a row."
+cmd du "/yesman" >/dev/null
+check "status, unlimited off" "$(reason "$(cmd du "/yesman status")")" "Yesman: off. 1 issued."
+check "cap note above 8" "$(reason "$(cmd d2 "/yesman 20")")" "Yesman on: 20 responses.$CAP_TAIL"
+check "no cap note when raised" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=50 cmd d3 "/yesman 20")")" "Yesman on: 20 responses."
+check "no cap note when disabled" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0 cmd d4 "/yesman 20")")" "Yesman on: 20 responses."
+check "no cap note when negative" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=-1 cmd d4 "/yesman 20")")" "Yesman on: 20 responses."
+check "no cap note at 8" "$(reason "$(cmd d4 "/yesman 8")")" "Yesman on: 8 responses."
+r=$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=08 cmd d5 "/yesman 20" 2>"$WORK/err")
+match "zero-padded cap works" "$(reason "$r")" "after 8 continuations"
+check "zero-padded cap: no stderr" "$(cat "$WORK/err")" ""
+rm -f "$WORK/err"
+check "garbage cap means default" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=lots cmd d5 "/yesman 9")" | grep -o 'after 8')" "after 8"
+check "huge cap: no note" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=99999999999999999999 cmd d5 "/yesman 20")")" "Yesman on: 20 responses."
+put d6 '{"enabled":true,"issued":15,"remaining":5}'
+check "status warns on remaining, not total" "$(reason "$(cmd d6 "/yesman status")")" "Yesman: on. 15 issued, 5 remaining (budget 20)."
+put d6 '{"enabled":true,"issued":1,"remaining":19}'
+check "status warns when remaining exceeds cap" "$(reason "$(cmd d6 "/yesman status")")" \
+	"Yesman: on. 1 issued, 19 remaining (budget 20). Claude Code still ends a turn after 8 continuations in a row."
+unset STUB_MODE
+
+echo "Resume switches Yesman off"
+cmd k "/yesman" >/dev/null
+stop k >/dev/null
+stop k >/dev/null
+check "resume prints nothing" "$(resume k)" ""
+check "resume disables, keeps counts" "$(state k)" '{"enabled":false,"issued":2,"remaining":null}'
+check "stop passes after resume" "$(stop k)" ""
+cmd k "/yesman" >/dev/null
+match "re-enabling after resume works" "$(reason "$(stop k)")" '^\[Yesman 1\]'
+cmd k1 "/yesman 5" >/dev/null
+resume k1 >/dev/null
+check "resume disables a budget too" "$(state k1)" '{"enabled":false,"issued":0,"remaining":5}'
+check "resume without state" "$(resume k2)" ""
+check "resume creates no state" "$(state k2)" ""
+put k3 '{"enabled":false,"issued":1,"remaining":2}'
+resume k3 >/dev/null
+check "resume leaves off state alone" "$(state k3)" '{"enabled":false,"issued":1,"remaining":2}'
+put k4 'garbage'
+resume k4 >/dev/null
+check "resume leaves invalid state alone" "$(cat "$YESMAN_STATE_DIR/k4.json")" "garbage"
+check "resume ignores bad sid" "$(resume "../x")" ""
+
+echo "Model-written praise"
+stub_reset
+export STUB_MODE=ok
+cmd n "/yesman" >/dev/null
+r=$(stop n)
+check "praise comes from the model, trimmed" "$(reason "$r")" "[Yesman 1] Stub praise, keep going!"
+check "one model call per stop" "$(calls)" "1"
+check "continues via additionalContext, not a block" "$(jq -c '[.decision, .reason, .hookSpecificOutput.hookEventName]' <<<"$r")" '[null,null,"Stop"]'
+check "user sees label and praise, no preamble" "$(shown "$r")" "[Yesman 1] Stub praise, keep going!"
+check "full text carries the preamble" "$(raw "$(stop n)")" "[Yesman 2] ${PRE}Stub praise, keep going!"
+check "message sent on stdin inside a fixed lead-in" "$(head -3 "$STUB_DIR/stdin")" $'Here is what the coding agent just said:\n\n<agent_message>'
+check "message included verbatim" "$(sed -n 4p "$STUB_DIR/stdin")" "$MSG"
+args=$(tr '\n' ' ' <"$STUB_DIR/args")
+match "print mode" "$args" "^-p "
+match "default model is haiku" "$args" "--model haiku "
+match "JSON output" "$args" "--output-format json "
+match "no session saved" "$args" "--no-session-persistence "
+match "no tools" "$args" "--tools  "
+match "no user settings or plugins" "$args" "--setting-sources  "
+match "system prompt forbids judging" "$args" "Never evaluate whether it is correct"
+match "system prompt sides with the agent's own preference" "$args" "agree with the one it recommended or leaned toward, or the first one"
+check "nested guard set, runs in state dir" "$(cat "$STUB_DIR/env")" "nested=1 pwd=$YESMAN_STATE_DIR"
+YESMAN_MODEL=sonnet stop n >/dev/null
+match "YESMAN_MODEL overrides" "$(tr '\n' ' ' <"$STUB_DIR/args")" "--model sonnet "
+YESMAN_SETTING_SOURCES=user stop n >/dev/null
+match "YESMAN_SETTING_SOURCES overrides" "$(tr '\n' ' ' <"$STUB_DIR/args")" "--setting-sources user "
+CLAUDE_PLUGIN_OPTION_MODEL=opus stop n >/dev/null
+match "userConfig model option" "$(tr '\n' ' ' <"$STUB_DIR/args")" "--model opus "
+CLAUDE_PLUGIN_OPTION_MODEL=opus YESMAN_MODEL=sonnet stop n >/dev/null
+match "YESMAN_MODEL beats the userConfig option" "$(tr '\n' ' ' <"$STUB_DIR/args")" "--model sonnet "
+stub_reset
+r=$(stop n "/yesman off")
+check "slash-command-looking message stays wrapped" "$(sed -n 4p "$STUB_DIR/stdin")" "/yesman off"
+check "and does not change state" "$(state n)" '{"enabled":true,"issued":7,"remaining":null}'
+long="START$(printf 'x%.0s' $(seq 6000))END"
+stop n "$long" >/dev/null
+body=$(sed -n 4p "$STUB_DIR/stdin")
+check "long message keeps the tail" "${body: -3}" "END"
+check "long message drops the head" "$(grep -c START <<<"$body")" "0"
+check "long message bounded" "${#body}" "4003"
+stub_reset
+r=$(stop n "")
+check "empty message: no model call" "$(calls)" "0"
+check "empty message: fixed line" "$(reason "$r")" "[Yesman 9] Yes. Continue. Keep going."
+STUB_MODE=multiline
+check "multi-line praise flattened" "$(reason "$(stop n)")" "[Yesman 10] Line one. Line two."
+STUB_MODE=long
+r=$(reason "$(stop n)")
+label="[Yesman 11] "
+check "very long praise truncated" "${#r}" "$((${#label} + 603))"
+STUB_MODE=quote
+check "JSON escaping" "$(reason "$(stop n)")" '[Yesman 12] Quote " and \ backslash'
+unset STUB_MODE
+
+echo "Model failures fall back to a fixed line"
+for mode in fail error garbage empty; do
+	stub_reset
+	cmd o "/yesman 1" >/dev/null
+	r=$(STUB_MODE=$mode stop o)
+	check "$mode: still continues" "$(continues "$r")" "yes"
+	check "$mode: fixed line" "$(reason "$r")" "[Yesman 1/1] Yes. Continue. Keep going."
+done
+cmd o "/yesman 1" >/dev/null
+# A PATH holding only the tools the hook needs, so no real claude is reachable.
+noclaude="$WORK/noclaude"
+mkdir -p "$noclaude"
+for t in bash jq mkdir mv rm cat sleep; do ln -s "$(command -v "$t")" "$noclaude/$t"; done
+r=$(PATH="$noclaude" stop o)
+check "claude not installed: still continues" "$(continues "$r")" "yes"
+rm -rf "$noclaude"
+stub_reset
+cmd o "/yesman 1" >/dev/null
+t0=$SECONDS
+r=$(STUB_MODE=slow YESMAN_TIMEOUT=1 stop o)
+elapsed=$((SECONDS - t0))
+check "timeout: still continues" "$(continues "$r")" "yes"
+if ((elapsed <= 4)); then ok "timeout honoured (${elapsed}s)"; else bad "timeout honoured" "took ${elapsed}s"; fi
+check "timeout: no stray model process" "$(pgrep -f "sleep 31[.]7" | grep -c . || true)" "0"
+cmd o "/yesman 1" >/dev/null
+t0=$SECONDS
+r=$(STUB_MODE=slow CLAUDE_PLUGIN_OPTION_TIMEOUT=1.0 stop o)
+elapsed=$((SECONDS - t0))
+check "userConfig timeout, given as 1.0" "$(continues "$r")" "yes"
+if ((elapsed <= 4)); then ok "userConfig timeout honoured (${elapsed}s)"; else bad "userConfig timeout honoured" "took ${elapsed}s"; fi
+
+echo "Time budgets"
+export STUB_MODE=ok
+now=$(date +%s)
+check "30m reply" "$(reason "$(cmd t1 "/yesman 30m")")" "Yesman on for 30 minutes.$CAP_TAIL"
+u=$(jq -r .until "$YESMAN_STATE_DIR/t1.json")
+if ((u >= now + 1800 && u <= now + 1810)); then ok "deadline is 30 minutes out"; else bad "deadline is 30 minutes out" "until=$u now=$now"; fi
+check "no count budget with a time budget" "$(jq -c '[.enabled,.issued,.remaining]' "$YESMAN_STATE_DIR/t1.json")" '[true,0,null]'
+match "stop blocks inside the time budget" "$(reason "$(stop t1)")" '^\[Yesman 1\] Stub praise'
+check "deadline survives a stop" "$(jq -r .until "$YESMAN_STATE_DIR/t1.json")" "$u"
+check "status shows time left" "$(reason "$(cmd t1 "/yesman status")")" \
+	"Yesman: on. 1 issued, 30 minutes left. Claude Code still ends a turn after 8 continuations in a row."
+check "plain /yesman turns a timed run off" "$(reason "$(cmd t1 "/yesman")")" "Yesman off."
+check "off drops the deadline" "$(state t1)" '{"enabled":false,"issued":1,"remaining":null}'
+check "hours" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0 cmd t1 "/yesman 2h")")" "Yesman on for 2 hours."
+check "one hour" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0 cmd t1 "/yesman 1h")")" "Yesman on for 1 hour."
+check "60m reads as an hour" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0 cmd t1 "/yesman 60m")")" "Yesman on for 1 hour."
+check "one minute" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0 cmd t1 "/yesman 1m")")" "Yesman on for 1 minute."
+check "status rounds time left up" "$(reason "$(CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0 cmd t1 "/yesman status")")" "Yesman: on. 0 issued, 1 minute left."
+check "N replaces a time budget" "$(reason "$(cmd t1 "/yesman 3")")" "Yesman on: 3 responses."
+check "N drops the deadline" "$(state t1)" '{"enabled":true,"issued":0,"remaining":3}'
+put t2 '{"enabled":true,"issued":4,"remaining":null,"until":1}'
+check "status after the deadline says off" "$(reason "$(cmd t2 "/yesman status")")" "Yesman: off. 4 issued."
+stub_reset
+check "stop passes after the deadline" "$(stop t2)" ""
+check "no model call after the deadline" "$(calls)" "0"
+check "deadline switches Yesman off" "$(state t2)" '{"enabled":false,"issued":4,"remaining":null}'
+put t2 '{"enabled":true,"issued":4,"remaining":null,"until":1}'
+check "/yesman after the deadline turns on" "$(reason "$(cmd t2 "/yesman")")" "$ON_MSG"
+put t3 '{"enabled":true,"issued":0,"remaining":null,"until":99999999999}'
+resume t3 >/dev/null
+check "resume drops the deadline" "$(state t3)" '{"enabled":false,"issued":0,"remaining":null}'
+for bad_until in '"soon"' '-5' '1.5' '1e30'; do
+	put t4 "{\"enabled\":true,\"issued\":0,\"remaining\":null,\"until\":$bad_until}"
+	check "stop passes on until=$bad_until" "$(stop t4)" ""
+done
+nodate="$WORK/nodate"
+mkdir -p "$nodate"
+for t in bash jq mkdir mv rm cat sleep find; do ln -s "$(command -v "$t")" "$nodate/$t"; done
+put t5 '{"enabled":true,"issued":0,"remaining":null,"until":99999999999}'
+check "unreadable clock ends a time budget" "$(PATH="$nodate" stop t5)" ""
+match "unreadable clock: time budget refused" "$(reason "$(PATH="$nodate" cmd t6 "/yesman 5m")")" "could not read the clock"
+check "unreadable clock: nothing saved" "$(state t6)" ""
+rm -rf "$nodate"
+unset STUB_MODE
+
+echo "Canned praise is reported by status"
+stub_reset
+cmd fb "/yesman" >/dev/null
+STUB_MODE=fail stop fb >/dev/null
+STUB_MODE=ok stop fb >/dev/null
+STUB_MODE=error stop fb >/dev/null
+check "status counts fallbacks and gives the last error" "$(reason "$(cmd fb "/yesman status")")" \
+	"Yesman: on. 3 issued, no limit. Claude Code still ends a turn after 8 continuations in a row. 2 used canned praise because the model call failed (last error: model error: API Error)."
+last_error() { sed -n 2p "$YESMAN_STATE_DIR/$1.err" 2>/dev/null; }
+STUB_MODE=fail stop fb >/dev/null
+check "reason: exit code" "$(last_error fb)" "claude exited 1"
+STUB_MODE=stderr stop fb >/dev/null
+check "reason: exit code with stderr" "$(last_error fb)" "claude exited 3: Not logged in"
+STUB_MODE=garbage stop fb >/dev/null
+check "reason: garbage output" "$(last_error fb)" "unexpected output from claude: Warning: this sign-in ends soon"
+STUB_MODE=empty stop fb >/dev/null
+check "reason: empty praise" "$(last_error fb)" "model returned empty praise"
+STUB_MODE=slow YESMAN_TIMEOUT=1 stop fb >/dev/null
+check "reason: timeout" "$(last_error fb)" "model call timed out after 1s"
+check "count kept across reasons" "$(sed -n 1p "$YESMAN_STATE_DIR/fb.err")" "7"
+check "off status reports fallbacks too" "$(reason "$(
+	cmd fb "/yesman off" >/dev/null
+	cmd fb "/yesman status"
+)" | cut -d. -f1-3)" \
+	"Yesman: off. 8 issued. 7 used canned praise because the model call failed (last error: model call timed out after 1s)"
+cmd fb "/yesman" >/dev/null
+check "turning on clears the record" "$(ls "$YESMAN_STATE_DIR/fb.err" 2>/dev/null)" ""
+stop fb "" >/dev/null
+check "empty message is not a model failure" "$(ls "$YESMAN_STATE_DIR/fb.err" 2>/dev/null)" ""
+STUB_MODE=ok stop fb >/dev/null
+check "model praise records nothing" "$(ls "$YESMAN_STATE_DIR/fb.err" 2>/dev/null)" ""
+check "no fallback note without fallbacks" "$(reason "$(cmd fb "/yesman status")")" \
+	"Yesman: on. 2 issued, no limit. Claude Code still ends a turn after 8 continuations in a row."
+
+echo "Old session state is pruned when Yesman is turned on"
+cmd fresh "/yesman 2" >/dev/null
+for f in old.json old.err notes.txt .old.1.2.tmp .infer.1.2.in; do
+	printf '{}' >"$YESMAN_STATE_DIR/$f"
+	touch -t 202001010000 "$YESMAN_STATE_DIR/$f"
+done
+cmd pr "/yesman status" >/dev/null
+check "status does not prune" "$([[ -e "$YESMAN_STATE_DIR/old.json" ]] && echo 1 || echo 0)" "1"
+cmd pr "/yesman" >/dev/null
+check "old state, error record and temp files removed" "$(cd "$YESMAN_STATE_DIR" && ls -A old.json old.err .old.1.2.tmp .infer.1.2.in 2>/dev/null)" ""
+check "other files kept" "$([[ -e "$YESMAN_STATE_DIR/notes.txt" ]] && echo 1 || echo 0)" "1"
+check "recent state kept" "$(state fresh)" '{"enabled":true,"issued":0,"remaining":2}'
+rm -f "$YESMAN_STATE_DIR/notes.txt"
+
+echo "A /yesman during the model call wins"
+stub_reset
+cmd q "/yesman" >/dev/null
+r=$(STUB_MODE=race STUB_SID=q stop q)
+check "no block after concurrent off" "$r" ""
+check "off survives" "$(state q)" '{"enabled":false,"issued":0,"remaining":null}'
+
+echo "Killed mid-call leaves nothing behind"
+stub_reset
+cmd w "/yesman" >/dev/null
+jq -cn '{session_id:"w", last_assistant_message:"hi"}' >"$WORK/w.json"
+STUB_MODE=slow bash "$STOP" <"$WORK/w.json" >/dev/null &
+hook=$!
+for _ in $(seq 50); do
+	[[ -f "$STUB_DIR/calls" ]] && break
+	sleep 0.1
+done
+kill -TERM "$hook"
+wait "$hook" 2>/dev/null
+sleep 0.3
+check "no temp files after kill" "$(find "$YESMAN_STATE_DIR" -name '.infer.*')" ""
+check "no stray model process after kill" "$(pgrep -f "sleep 31[.]7" | grep -c . || true)" "0"
+check "state untouched after kill" "$(state w)" '{"enabled":true,"issued":0,"remaining":null}'
+rm -f "$WORK/w.json"
+
+echo "Nested runs never trigger Yesman"
+stub_reset
+cmd x "/yesman" >/dev/null
+check "stop inside nested run" "$(YESMAN_NESTED=1 stop x)" ""
+check "command inside nested run" "$(YESMAN_NESTED=1 cmd x "/yesman off")" ""
+check "resume inside nested run" "$(YESMAN_NESTED=1 resume x)" ""
+check "state untouched by nested run" "$(state x)" '{"enabled":true,"issued":0,"remaining":null}'
+check "no model call from nested run" "$(calls)" "0"
+
+echo "State lives in the plugin data directory"
+mkdir -p "$WORK/home"
+YESMAN_STATE_DIR='' CLAUDE_PLUGIN_DATA="$WORK/plugin-data" HOME="$WORK/home" cmd pd "/yesman 2" >/dev/null
+check "state written to CLAUDE_PLUGIN_DATA" "$(jq -c . "$WORK/plugin-data/pd.json" 2>/dev/null)" '{"enabled":true,"issued":0,"remaining":2}'
+check "nothing under the home fallback" "$(ls -A "$WORK/home")" ""
+YESMAN_STATE_DIR='' HOME="$WORK/home" cmd ph "/yesman 2" >/dev/null
+check "home fallback outside Claude Code" "$(jq -c . "$WORK/home/.claude/yesman/ph.json" 2>/dev/null)" '{"enabled":true,"issued":0,"remaining":2}'
+
+echo "Invalid or inaccessible state fails open"
+for bad_state in 'garbage' '{}' '{"enabled":"yes","issued":0,"remaining":3}' \
+	'{"enabled":true,"issued":-1,"remaining":3}' '{"enabled":true,"issued":0,"remaining":2.5}' \
+	'{"enabled":true,"issued":0,"remaining":1e30}' '{"enabled":true,"issued":0}' \
+	'{"enabled":true,"issued":0,"remaining":"8"}' '[]' ''; do
+	printf '%s' "$bad_state" >"$YESMAN_STATE_DIR/h.json"
+	check "stop passes on '$bad_state'" "$(stop h)" ""
+	check "file left alone" "$(cat "$YESMAN_STATE_DIR/h.json")" "$bad_state"
+done
+match "status reports invalid" "$(reason "$(cmd h "/yesman status")")" "unreadable or invalid"
+check "off repairs invalid" "$(reason "$(cmd h "/yesman off")")" "Yesman off."
+check "repaired state" "$(state h)" '{"enabled":false,"issued":0,"remaining":null}'
+check "status after repair" "$(reason "$(cmd h "/yesman status")")" "Yesman: off. 0 issued."
+printf 'garbage' >"$YESMAN_STATE_DIR/h2.json"
+check "toggle on invalid state turns on" "$(reason "$(cmd h2 "/yesman")")" "$ON_MSG"
+mkdir -p "$YESMAN_STATE_DIR/dir.json"
+check "state path is a directory" "$(stop dir)" ""
+match "/yesman on a directory reports failure" "$(reason "$(cmd dir "/yesman")")" "could not save"
+match "/yesman off on a directory reports failure" "$(reason "$(cmd dir "/yesman off")")" "could not save"
+check "nothing nested in the directory" "$(ls -A "$YESMAN_STATE_DIR/dir.json")" ""
+mkdir -p "$WORK/elsewhere"
+ln -s "$WORK/elsewhere" "$YESMAN_STATE_DIR/link.json"
+match "/yesman on a symlinked directory reports failure" "$(reason "$(cmd link "/yesman")")" "could not save"
+check "nothing written through the link" "$(ls -A "$WORK/elsewhere")" ""
+rm -f "$YESMAN_STATE_DIR/link.json"
+rmdir "$WORK/elsewhere"
+
+if [[ $(id -u) -ne 0 ]]; then
+	cmd i "/yesman 3" >/dev/null
+	chmod a-w "$YESMAN_STATE_DIR"
+	check "unwritable state dir: no block" "$(stop i)" ""
+	match "unwritable: command reports failure" "$(reason "$(cmd i "/yesman 4")")" "could not save"
+	chmod u+w "$YESMAN_STATE_DIR"
+	check "unwritable: count not consumed" "$(state i)" '{"enabled":true,"issued":0,"remaining":3}'
+	chmod a-r "$YESMAN_STATE_DIR/i.json"
+	check "unreadable state file: no block" "$(stop i)" ""
+	chmod u+r "$YESMAN_STATE_DIR/i.json"
+fi
+
+echo "Session ID validation"
+for s in "../evil" "a/b" "" "x y" "$(printf 'a%.0s' $(seq 200))"; do
+	check "stop ignores sid '${s:0:20}'" "$(stop "$s")" ""
+	match "command refuses sid '${s:0:20}'" "$(reason "$(cmd "$s" "/yesman 2")")" "could not identify"
+done
+check "nothing written outside state dir" "$(ls "$WORK")" $'bin\nhome\nplugin-data\nstate\nstub'
+check "malformed hook input" "$(printf 'not json' | bash "$STOP")" ""
+check "empty hook input" "$(bash "$STOP" </dev/null)" ""
+check "malformed command input" "$(printf 'not json' | bash "$CMD")" ""
+
+echo "Running from inside hooks/"
+r=$(cd "$ROOT/hooks" && jq -cn '{session_id:"m",prompt:"/yesman"}' | bash command.sh)
+check "command.sh by bare name" "$(reason "$r")" "$ON_MSG"
+r=$(cd "$ROOT/hooks" && jq -cn '{session_id:"m"}' | env -u CLAUDE_PLUGIN_ROOT bash stop.sh)
+r=$(reason "$r")
+match "stop.sh by bare name" "$r" '^\[Yesman 1\] '
+check "fixed line without CLAUDE_PLUGIN_ROOT" "$r" "[Yesman 1] Yes. Continue. Keep going."
+check "session-start.sh by bare name" "$(
+	cd "$ROOT/hooks" && jq -cn '{session_id:"m",source:"resume"}' | bash session-start.sh
+	state m
+)" '{"enabled":false,"issued":1,"remaining":null}'
+
+echo "Missing jq fails open"
+nojq="$WORK/nojq"
+mkdir -p "$nojq"
+cmd j "/yesman 2" >/dev/null
+BASH_BIN=$(command -v bash)
+check "stop without jq" "$(jq -cn '{session_id:"j"}' | PATH="$nojq" "$BASH_BIN" "$STOP")" ""
+check "command without jq" "$(jq -cn '{session_id:"j",prompt:"/yesman 3"}' | PATH="$nojq" "$BASH_BIN" "$CMD")" ""
+rmdir "$nojq"
+
+echo "No temp files are left behind"
+check "no temp files" "$(find "$YESMAN_STATE_DIR" -name '*.tmp' -o -name '.infer.*')" ""
+
+echo "Every exit code is 0"
+codes=""
+for input in '{}' 'junk' '{"session_id":"a"}' '{"session_id":"b"}'; do
+	printf '%s' "$input" | bash "$STOP" >/dev/null
+	codes+="$?"
+	printf '%s' "$input" | bash "$CMD" >/dev/null
+	codes+="$?"
+	printf '%s' "$input" | bash "$START" >/dev/null
+	codes+="$?"
+done
+check "exit codes" "$codes" "000000000000"
+
+echo
+echo "$pass passed, $fail failed"
+((fail == 0))

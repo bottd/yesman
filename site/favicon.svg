@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="37 45 200 200" width="400" height="400" role="img" aria-label="Yesman">
+<title>Yesman</title>
+<style>.i{fill:#16161A}.is{stroke:#16161A}.a{fill:#D62839}.as{stroke:#D62839}@media (prefers-color-scheme: dark){.i{fill:#EDEDEF}.is{stroke:#EDEDEF}.a{fill:#EF4352}.as{stroke:#EF4352}}</style>
+
+<circle cx="160" cy="148" r="62" fill="none" class="is" stroke-width="8"/>
+<path d="M98 138 C92 96 124 76 160 78 C196 78 228 96 230 120 C222 114 212 112 204 117 C196 106 178 101 162 105 C140 110 118 120 98 138 Z" class="i"/>
+<path d="M98 146 C80 140 66 128 50 114 L44 130 C60 144 78 152 96 154 Z" class="a is" stroke-width="5" stroke-linejoin="round"/>
+<path d="M98 152 C80 160 68 172 58 190 L72 196 C80 180 90 168 100 158 Z" class="a is" stroke-width="5" stroke-linejoin="round"/>
+<path d="M96 131 C130 122 192 122 224 131 L222 163 C190 155 130 155 98 163 Z" class="a is" stroke-width="6" stroke-linejoin="round"/>
+<circle cx="100" cy="148" r="9" class="a is" stroke-width="5"/>
+<path d="M144 181 Q172 209 202 179" fill="none" class="is" stroke-width="7" stroke-linecap="round"/>
+</svg>
