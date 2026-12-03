@@ -10,7 +10,7 @@
 
 A Claude Code plugin that answers every stop with unconditional praise and tells Claude to keep going.
 
-Anthropic reports that [users approve 97% of permission prompts in Claude Code](https://claude.com/blog/auto-mode-default-in-claude-code). Permissions stay yours; Yesman takes the other question, whether to keep going. Automate your most repetitive contribution to software engineering.
+Anthropic reports that [users approve 97% of permission prompts in Claude Code](https://claude.com/blog/auto-mode-default-in-claude-code). Yesman covers the other interruption: Claude stopping to ask whether it should keep going. Automate your most repetitive contribution to software engineering.
 
 ## Install
 
