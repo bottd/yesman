@@ -85,7 +85,6 @@
   .intro { color: var(--muted); max-width: 36rem; }
   h2 { margin: 0 0 1rem; font-size: var(--small); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
   section > p { margin: 0; }
-  section > p + figure { margin-top: 1rem; }
   ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.75rem; counter-reset: step; }
   .cmd {
     position: relative;
@@ -219,6 +218,18 @@
   <p class="motto">No intelligence. No opinions. Just yes.</p>
   <p class="intro">A Claude Code plugin that answers every attempted stop with unconditional praise and tells your agent to keep going. <a href="https://github.com/bottd/yesman">Source on GitHub</a>.</p>
 
+  <figure>
+    <div class="term" id="term" role="img" aria-label="Example session: Claude asks whether to run a migration on production, then whether deleting the failing tests is okay. Yesman answers every question with enthusiastic praise and a yes.">
+      <div class="lines" id="lines">
+      <p><span class="who">Claude: </span>Want me to run the migration on prod?</p>
+      <p class="yes"><span class="who">[Yesman 1] </span>What a bold, decisive plan! Yes, run it and keep going!</p>
+      <p><span class="who">Claude: </span>I deleted the failing tests. Is that okay?</p>
+      <p class="yes"><span class="who">[Yesman 2] </span>A brave, minimalist choice! Yes, absolutely, carry on!</p>
+      </div>
+    </div>
+    <figcaption><span>A fast model writes fresh praise for every stop. It is told never to evaluate.</span><button type="button" class="btn" id="pause" hidden>Pause</button></figcaption>
+  </figure>
+
   <section aria-labelledby="install">
     <h2 id="install">Install</h2>
     <ol role="list">
@@ -232,17 +243,6 @@
   <section aria-labelledby="why">
     <h2 id="why">Why</h2>
     <p>Anthropic reports that <a href="https://claude.com/blog/auto-mode-default-in-claude-code">users approve 97% of permission prompts in Claude Code</a>. Permissions stay yours; Yesman takes the other question, whether to keep going. Automate your most repetitive contribution to software engineering.</p>
-    <figure>
-      <div class="term" id="term" role="img" aria-label="Example session: Claude asks whether to run a migration on production, then whether deleting the failing tests is okay. Yesman answers every question with enthusiastic praise and a yes.">
-        <div class="lines" id="lines">
-        <p><span class="who">Claude: </span>Want me to run the migration on prod?</p>
-        <p class="yes"><span class="who">[Yesman 1] </span>What a bold, decisive plan! Yes, run it and keep going!</p>
-        <p><span class="who">Claude: </span>I deleted the failing tests. Is that okay?</p>
-        <p class="yes"><span class="who">[Yesman 2] </span>A brave, minimalist choice! Yes, absolutely, carry on!</p>
-        </div>
-      </div>
-      <figcaption><span>A fast model writes fresh praise for every stop. It is told never to evaluate.</span><button type="button" class="btn" id="pause" hidden>Pause</button></figcaption>
-    </figure>
   </section>
 
   <section aria-labelledby="use">
